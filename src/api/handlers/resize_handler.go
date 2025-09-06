@@ -2,11 +2,13 @@ package handlers
 
 import (
 	"bytes"
+	"crypto/sha1"
 	"fmt"
 	"image"
 	"image/gif"
 	"image/jpeg"
 	"image/png"
+	"log"
 	"net/http"
 	"net/url"
 	"os"
@@ -60,6 +62,22 @@ func ResizeHandler(w http.ResponseWriter, r *http.Request) {
 	format := strings.ToLower(strings.TrimSpace(q.Get("format")))
 	if format == "" {
 		format = "auto"
+	}
+
+	keyData := fmt.Sprintf("%s|%d|%d|%s|%s|%d", src, wParam, hParam, mode, format, quality)
+	hash := fmt.Sprintf("%x", sha1.Sum([]byte(keyData)))
+
+	cacheDir := "cache"
+	os.MkdirAll(cacheDir, 0755)
+	cachePath := filepath.Join(cacheDir, hash)
+
+	if info, err := os.Stat(cachePath); err == nil {
+		if time.Since(info.ModTime()) > 72*time.Hour {
+			_ = os.Remove(cachePath)
+		} else {
+			http.ServeFile(w, r, cachePath)
+			return
+		}
 	}
 
 	img, srcName, err := loadImage(src)
@@ -122,6 +140,10 @@ func ResizeHandler(w http.ResponseWriter, r *http.Request) {
 	default:
 		http.Error(w, "unsupported output format", http.StatusBadRequest)
 		return
+	}
+
+	if err := os.WriteFile(cachePath, buf.Bytes(), 0644); err != nil {
+		log.Printf("warning: could not write cache file: %v", err)
 	}
 
 	// Basic caching headers (client/proxy)
