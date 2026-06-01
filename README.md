@@ -63,3 +63,9 @@ curl "http://localhost:8080/?src=./assets/test.png&w=1024"
 * `q` : کیفیت برای JPEG/WEBP (تا ۱۰۰، پیش‌فرض ۸۰)
 
 ---
+
+```bash
+go mod vendor
+docker build -t imagizer -f Dockerfile .
+docker run -d -p 3030:8080  --network share_network  --name imagizer imagizer
+```

@@ -1,0 +1,22 @@
+meta {
+  name: get
+  type: http
+  seq: 1
+}
+
+get {
+  url: http://localhost:3030?src=image__url&w=200&format=webp
+  body: none
+  auth: inherit
+}
+
+params:query {
+  src: image__url
+  w: 200
+  format: webp
+}
+
+settings {
+  encodeUrl: true
+  timeout: 0
+}

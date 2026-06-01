@@ -1,0 +1,25 @@
+meta {
+  name: post
+  type: http
+  seq: 3
+}
+
+post {
+  url: http://localhost:3030?w=200&format=webp
+  body: multipartForm
+  auth: inherit
+}
+
+params:query {
+  w: 200
+  format: webp
+}
+
+body:multipart-form {
+  file: 
+}
+
+settings {
+  encodeUrl: true
+  timeout: 0
+}

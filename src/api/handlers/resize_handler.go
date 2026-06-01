@@ -21,13 +21,28 @@ import (
 	"github.com/disintegration/imaging"
 )
 
+func loadImageFromRequest(r *http.Request) (image.Image, string, error) {
+	err := r.ParseMultipartForm(32 << 20) // 32MB
+	if err != nil {
+		return nil, "", err
+	}
+
+	file, header, err := r.FormFile("file")
+	if err != nil {
+		return nil, "", err
+	}
+	defer file.Close()
+
+	img, format, err := image.Decode(file)
+	if err != nil {
+		return nil, "", err
+	}
+
+	return img, normalizeFormat(formatFromPath(header.Filename, format)), nil
+}
+
 func ResizeHandler(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
-	src := strings.TrimSpace(q.Get("src"))
-	if src == "" {
-		http.Error(w, "missing src parameter", http.StatusBadRequest)
-		return
-	}
 
 	// mode: fit|fill|resize
 	mode := strings.ToLower(strings.TrimSpace(q.Get("mode")))
@@ -58,31 +73,59 @@ func ResizeHandler(w http.ResponseWriter, r *http.Request) {
 		quality = 100
 	}
 
-	// output format: jpeg|png|gif|webp|auto (default auto = same as input format)
+	// output format: jpeg|png|gif|webp|auto
 	format := strings.ToLower(strings.TrimSpace(q.Get("format")))
 	if format == "" {
 		format = "auto"
 	}
 
-	keyData := fmt.Sprintf("%s|%d|%d|%s|%s|%d", src, wParam, hParam, mode, format, quality)
-	hash := fmt.Sprintf("%x", sha1.Sum([]byte(keyData)))
+	var img image.Image
+	var srcName string
+	var err error
+	var cachePath string
 
-	cacheDir := "cache"
-	os.MkdirAll(cacheDir, 0755)
-	cachePath := filepath.Join(cacheDir, hash)
-
-	if info, err := os.Stat(cachePath); err == nil {
-		if time.Since(info.ModTime()) > 72*time.Hour {
-			_ = os.Remove(cachePath)
-		} else {
-			http.ServeFile(w, r, cachePath)
+	// Handle GET (from src) and POST (from file) separately
+	if r.Method == http.MethodGet {
+		src := strings.TrimSpace(q.Get("src"))
+		if src == "" {
+			http.Error(w, "missing src parameter", http.StatusBadRequest)
 			return
 		}
-	}
 
-	img, srcName, err := loadImage(src)
-	if err != nil {
-		http.Error(w, fmt.Sprintf("load image: %v", err), http.StatusBadRequest)
+		keyData := fmt.Sprintf("%s|%d|%d|%s|%s|%d", src, wParam, hParam, mode, format, quality)
+		hash := fmt.Sprintf("%x", sha1.Sum([]byte(keyData)))
+
+		cacheDir := "cache"
+		os.MkdirAll(cacheDir, 0755)
+		cachePath = filepath.Join(cacheDir, hash)
+
+		// Check cache
+		if info, err := os.Stat(cachePath); err == nil {
+			if time.Since(info.ModTime()) > 72*time.Hour {
+				_ = os.Remove(cachePath)
+			} else {
+				http.ServeFile(w, r, cachePath)
+				return
+			}
+		}
+
+		img, srcName, err = loadImage(src)
+		if err != nil {
+			http.Error(w, fmt.Sprintf("load image: %v", err), http.StatusBadRequest)
+			return
+		}
+
+	} else if r.Method == http.MethodPost {
+		// Read from uploaded file
+		img, srcName, err = loadImageFromRequest(r)
+		if err != nil {
+			http.Error(w, fmt.Sprintf("load image from request: %v", err), http.StatusBadRequest)
+			return
+		}
+		// کش کردن برای آپلود مستقیم منطقی نیست چون شناسه یکتایی (URL) برای درخواست مجدد وجود ندارد
+		// پس متغیر cachePath خالی می‌ماند تا در آخر فایل ذخیره نشود.
+	} else {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
 
@@ -112,38 +155,35 @@ func ResizeHandler(w http.ResponseWriter, r *http.Request) {
 	encFmt := detectOutputFormat(format, srcName)
 	buf := &bytes.Buffer{}
 	var contentType string
+
 	switch encFmt {
 	case "jpeg":
 		contentType = "image/jpeg"
-		if err := jpeg.Encode(buf, dst, &jpeg.Options{Quality: quality}); err != nil {
-			http.Error(w, fmt.Sprintf("encode jpeg: %v", err), http.StatusInternalServerError)
-			return
-		}
+		err = jpeg.Encode(buf, dst, &jpeg.Options{Quality: quality})
 	case "png":
 		contentType = "image/png"
-		if err := png.Encode(buf, dst); err != nil {
-			http.Error(w, fmt.Sprintf("encode png: %v", err), http.StatusInternalServerError)
-			return
-		}
+		err = png.Encode(buf, dst)
 	case "gif":
 		contentType = "image/gif"
-		if err := gif.Encode(buf, dst, nil); err != nil {
-			http.Error(w, fmt.Sprintf("encode gif: %v", err), http.StatusInternalServerError)
-			return
-		}
+		err = gif.Encode(buf, dst, nil)
 	case "webp":
 		contentType = "image/webp"
-		if err := webp.Encode(buf, dst, &webp.Options{Quality: float32(quality)}); err != nil {
-			http.Error(w, fmt.Sprintf("encode webp: %v", err), http.StatusInternalServerError)
-			return
-		}
+		err = webp.Encode(buf, dst, &webp.Options{Quality: float32(quality)})
 	default:
 		http.Error(w, "unsupported output format", http.StatusBadRequest)
 		return
 	}
 
-	if err := os.WriteFile(cachePath, buf.Bytes(), 0644); err != nil {
-		log.Printf("warning: could not write cache file: %v", err)
+	if err != nil {
+		http.Error(w, fmt.Sprintf("encode %s: %v", encFmt, err), http.StatusInternalServerError)
+		return
+	}
+
+	// Write cache ONLY if cachePath is set (i.e. it was a GET request)
+	if cachePath != "" {
+		if err := os.WriteFile(cachePath, buf.Bytes(), 0644); err != nil {
+			log.Printf("warning: could not write cache file: %v", err)
+		}
 	}
 
 	// Basic caching headers (client/proxy)
